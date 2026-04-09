@@ -1,0 +1,15 @@
+# Maven build output
+/target/
+
+# Local Maven repository used in this workspace
+/.m2/
+
+# IntelliJ IDEA
+/.idea/
+*.iml
+
+# VS Code / Cursor
+/.vscode/
+
+# macOS
+.DS_Store
