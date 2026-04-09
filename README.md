@@ -1,5 +1,44 @@
 # low-latency-demo
 
+
+## Required Package
+
+This project uses [OpenJDK JMH (Java Microbenchmark Harness)](https://openjdk.org/projects/code-tools/jmh/) for benchmarking. The necessary dependencies are:
+- `org.openjdk.jmh:jmh-core`
+- `org.openjdk.jmh:jmh-generator-annprocess`
+
+These dependencies are already specified in the `pom.xml`. No additional packages are required beyond a Java 17+ JDK and Maven.
+
+## Setting Up the Maven Project
+
+1. **Install Java 17 or newer:**  
+   Ensure you have JDK 17+ installed. You can check your version with:
+   ```bash
+   java -version
+   ```
+
+2. **Install Maven:**  
+   If you don't have Maven, download it from [https://maven.apache.org/download.cgi](https://maven.apache.org/download.cgi) and follow the installation instructions.
+
+3. **Clone or copy this repository to your workspace.**
+
+4. **Build the project:**  
+   In the root directory (where `pom.xml` is located), run:
+   ```bash
+   mvn clean package
+   ```
+   This will download dependencies and produce a `target/benchmarks.jar` file that can be run with JMH.
+
+5. **Run the Benchmarks:**  
+   Execute the benchmarks using:
+   ```bash
+   java -jar target/benchmarks.jar
+   ```
+   Optionally, you can run specific benchmarks or add profilers (see below in the README for examples).
+
+You are now set up to experiment, edit, and run your own microbenchmarks!
+
+
 ## Build
 
 ```bash
