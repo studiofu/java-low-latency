@@ -30,3 +30,14 @@ Step1NaiveBenchmark.processTrade:gc.count            avgt    5    88.000        
 Step1NaiveBenchmark.processTrade:gc.time             avgt    5    21.000               ms
 ```
 
+java -jar target/benchmarks.jar Step2ZeroAllocationBenchmark -prof gc
+
+
+
+```
+Benchmark                                                     Mode  Cnt   Score    Error   Units
+Step2ZeroAllocationBenchmark.processTrade                     avgt    5   5.658 ±  0.014   ns/op
+Step2ZeroAllocationBenchmark.processTrade:gc.alloc.rate       avgt    5   0.007 ±  0.001  MB/sec
+Step2ZeroAllocationBenchmark.processTrade:gc.alloc.rate.norm  avgt    5  ≈ 10⁻⁴             B/op
+Step2ZeroAllocationBenchmark.processTrade:gc.count            avgt    5     ≈ 0           counts
+```

@@ -3,6 +3,22 @@ package com.latencydemo;
 import org.openjdk.jmh.annotations.*;
 import java.util.concurrent.TimeUnit;
 
+/*
+ Step2ZeroAllocationBenchmark demonstrates a minimal allocation, low-latency approach to trade processing.
+
+ Key optimizations in this benchmark:
+   1. **Avoids Strings and Object Allocations:** The incoming "message" is stored as a pre-allocated byte array, simulating network-level buffers to avoid String or wrapper allocations entirely.
+   2. **Manual, Zero-Allocation Parsing:** Parses trade fields (symbol, price, size) directly from the byte array using ASCII arithmetic. Unlike `Integer.valueOf`, this uses primitive math to avoid object or temporary array creation.
+   3. **Pre-Allocated State:** Instead of a HashMap, uses a large, fixed-size long[] array (`volumeArray`) for trade volume, indexed via a dictionary-mapping simulation (here, always "AAPL"→0).
+   4. **Fixed-point Representation:** Price is represented as an integer (e.g., 15050 instead of 150.50), eliminating floating-point parsing/boxing and boosting performance.
+   5. **No Domain Objects:** No Trade objects, no autoboxing, no Map.Entry — the method performs all operations with byte, int, and long, creating zero garbage.
+   6. **Benchmark Focus:** This is a code style used for maximum throughput and minimal GC, as required in ultra-low-latency, high-throughput trading systems.
+
+ Compare this to Step1NaiveBenchmark, and observe the dramatic reduction in allocations (`gc.alloc.rate.norm` should be ~0), and also latency improvement.
+
+ The implementation is intentionally single-symbol ("AAPL") and hardwired; a production version would require fast symbol lookups and variable mapping.
+*/
+
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 @State(Scope.Thread)
