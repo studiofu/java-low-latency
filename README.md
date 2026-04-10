@@ -1,82 +1,170 @@
 # low-latency-demo
 
+A small Java 17 + Maven project that uses [JMH](https://openjdk.org/projects/code-tools/jmh/) to walk through common low-latency patterns: avoiding allocations, lock-free updates, cache-line effects, ring buffers, off-heap buffers, and simulated network I/O paths. A standalone `Main` ties the ideas together without JMH.
 
-## Required Package
+---
 
-This project uses [OpenJDK JMH (Java Microbenchmark Harness)](https://openjdk.org/projects/code-tools/jmh/) for benchmarking. The necessary dependencies are:
-- `org.openjdk.jmh:jmh-core`
-- `org.openjdk.jmh:jmh-generator-annprocess`
+## Programs overview
 
-These dependencies are already specified in the `pom.xml`. No additional packages are required beyond a Java 17+ JDK and Maven.
+| File | Role |
+|------|------|
+| **`SampleBenchmark`** | Minimal JMH sanity check: single `@Benchmark` (`baselineIncrement`) to verify the harness and shaded JAR work. |
+| **`SanityCheckBenchmark`** | Small tutorial benchmark with explicit `@Warmup` / `@Measurement` / `@Fork`; simple integer work in `testMethod`. |
+| **`Step1NaiveBenchmark`** | **Baseline “slow path”:** `String.split`, `Double`/`Long` wrappers, `Trade` objects, `HashMap` — high allocation and GC pressure (compare with `-prof gc`). |
+| **`Step2ZeroAllocationBenchmark`** | **Zero-allocation parsing:** fixed-point price in bytes (`15050`), manual ASCII parse from `byte[]`, primitive `long[]` instead of `Map` — minimal garbage vs Step 1. |
+| **`Step3LockFreeBenchmark`** | **Locks vs atomics:** shared counter updated under `synchronized` vs `AtomicLong` with `@Threads(4)` contention. |
+| **`Step4FalseSharingBenchmark`** | **False sharing:** two threads increment adjacent `AtomicLongArray` slots (same cache line) vs spaced (“padded”) indices — shows cache-line interference. |
+| **`Step5RingBufferBenchmark`** | **Producer/consumer:** `ArrayBlockingQueue<Long>` (locks + boxing) vs custom `long[]` ring buffer with volatile cursors, `& MASK` indexing, `Thread.onSpinWait()`. |
+| **`Step6ByteRingBufferBenchmark`** | **Byte ring + flyweights:** pre-allocated `TradeEvent` slots with fixed `byte[]` payloads; copy message bytes with `System.arraycopy`; still lock-free cursors, no steady-state allocation. |
+| **`Step7OffHeapBenchmark`** | **Heap vs direct buffer:** same fixed-point parse from `byte[]` vs `ByteBuffer.allocateDirect` — illustrates off-heap parsing style and GC isolation (real NIC path still involves kernel buffers; see Step7 network). |
+| **`Step7NetworkIOBenchmark`** | **Simulated I/O path:** a direct buffer stands in for “kernel” data; **`socketReadAndParseHeap`** copies into a heap `byte[]` then parses vs **`socketReadAndParseOffHeap`** parsing from the direct buffer without that extra copy step in the benchmark. |
+| **`Main`** | **Demo app (no JMH):** producer thread fills a `DirectByteBuffer`, zero-allocation parse, publishes parsed price to a lock-free `long[]` ring buffer; consumer spin-waits and aggregates. Prints throughput after 10M messages. |
 
-## Setting Up the Maven Project
+**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main`.
 
-1. **Install Java 17 or newer:**  
-   Ensure you have JDK 17+ installed. You can check your version with:
-   ```bash
-   java -version
-   ```
+---
 
-2. **Install Maven:**  
-   If you don't have Maven, download it from [https://maven.apache.org/download.cgi](https://maven.apache.org/download.cgi) and follow the installation instructions.
+## Limits of this demo & follow-up topics
 
-3. **Clone or copy this repository to your workspace.**
+This repo is enough to **teach** common low-latency Java patterns. It is **not** a production trading stack. Use the checklist below to go deeper when you are ready.
 
-4. **Build the project:**  
-   In the root directory (where `pom.xml` is located), run:
-   ```bash
-   mvn clean package
-   ```
-   This will download dependencies and produce a `target/benchmarks.jar` file that can be run with JMH.
+### Real I/O and the network stack
 
-5. **Run the Benchmarks:**  
-   Execute the benchmarks using:
-   ```bash
-   java -jar target/benchmarks.jar
-   ```
-   Optionally, you can run specific benchmarks or add profilers (see below in the README for examples).
+- Replace mocked buffers with a real **`SocketChannel`** (or datagram) loop: non-blocking `read`, **`ByteBuffer` compaction** for partial messages, and backpressure when the app cannot keep up.
+- Study **zero-copy and fewer-copy paths** where the OS and JDK allow them (for example `FileChannel.transferTo` / `transferFrom` in some file/socket scenarios). A typical socket `read` into a heap array still implies a copy from kernel buffers.
+- Optional advanced paths: **kernel bypass** or specialized stacks (Aeron-style messaging, DPDK-style user-space I/O) — high complexity and operational cost.
 
-You are now set up to experiment, edit, and run your own microbenchmarks!
+### JVM and runtime
 
+- **GC choice and tuning:** compare G1 with low-pause collectors (ZGC, Shenandoah) for your allocation profile; size the heap and tune pause goals explicitly.
+- **Heap and startup:** `-Xms` / `-Xmx`, `-XX:MaxDirectMemorySize`, **`AlwaysPreTouch`** if you care about first-touch latency.
+- **JIT and deoptimization:** JMH warms up code; in real services, watch for **tiered compilation**, uncommon branches, and **class loading** on warm paths.
+- **Safepoints:** some JVM operations and tooling add jitter; profile in configurations close to production.
 
-## Build
+### OS and hardware
 
-```bash
-mvn clean package
-```
+- **CPU isolation and pinning:** dedicate cores to hot threads; avoid sharing with noisy neighbors.
+- **NUMA:** on multi-socket hosts, memory and thread placement affect latency.
+- **Huge pages** (where applicable), **interrupt moderation**, NIC queues (**RSS**, multiqueue), and OS/network tuning for your workload.
 
-## Run benchmarks
+### Lock-free structures and correctness
+
+- Ring buffers here are **educational** (for example single-producer / single-consumer style). Production designs need explicit **happens-before** reasoning (`volatile`, `VarHandle`, or patterns from mature libraries).
+- Study **memory ordering**, **safe publication** of writes, **ABA** if reusing slots, and bounded-queue **full/empty** protocols under the **Java Memory Model**.
+
+### Profiling and proof
+
+- **JMH** — microbenchmarks; guard against dead-code elimination (blackholes, realistic harness).
+- **JDK Flight Recorder (JFR)** — allocation, GC, locks, hot methods in realistic runs.
+- **async-profiler** — CPU flame graphs, allocation profiles.
+- On Linux, **perf** or **eBPF** for kernel- and hardware-level visibility.
+
+---
+
+## JMH and Maven: what the `pom.xml` is doing
+
+You need **JDK 17+** and **Maven**. The benchmark harness comes from two **dependencies** plus two **build plugins** (different things).
+
+### Dependencies (what you add under `<dependencies>`)
+
+| Artifact | Role |
+|----------|------|
+| **`jmh-core`** | **Runtime:** annotations, runner, and `org.openjdk.jmh.Main` — everything needed to **execute** benchmarks after compile. |
+| **`jmh-generator-annprocess`** (often `scope: provided`) | **Compile-time only:** a **Java annotation processor** (not a Maven `<plugin>`). It scans `@Benchmark` (and related JMH annotations) and **generates** `META-INF/BenchmarkList` plus glue code so the harness can **discover** your benchmarks. Without this processor running, `java -jar …/benchmarks.jar` can fail with **missing `BenchmarkList`**. |
+
+`provided` means: needed to **compile** your benchmark sources, but not required on the classpath when you only run a **pre-built** fat JAR (the generated metadata is already inside the JAR).
+
+### `maven-compiler-plugin` + `annotationProcessorPaths`
+
+The block in `pom.xml` that configures **`annotationProcessorPaths`** → **`jmh-generator-annprocess`** tells **`javac`** to **run** that processor on every compile. Relying on the dependency alone is not always enough across Maven/IDE setups; **explicit processor paths** are the reliable way to ensure benchmarks are registered.
+
+### `maven-shade-plugin`
+
+**Shading** builds one **uber JAR** (fat JAR): your classes **plus** `jmh-core` and its transitives merged into a single file. That is why you can run:
 
 ```bash
 java -jar target/benchmarks.jar
 ```
 
+without a long `-cp` listing every dependency. The shade configuration sets **`Main-Class: org.openjdk.jmh.Main`** so `java -jar` knows the entry point. Shading is **packaging**; it does **not** generate `BenchmarkList` — that is still the compiler + annotation processor.
 
-Run it with the GC profiler enabled:
+**Summary:** **`jmh-generator-annprocess`** = compile-time code generation; **`maven-compiler-plugin`** = make sure `javac` runs it; **`maven-shade-plugin`** = bundle everything into one runnable JAR.
 
+---
+
+## Setup
+
+1. **Java 17 or newer**
+   ```bash
+   java -version
+   ```
+
+2. **Maven** — [https://maven.apache.org/download.cgi](https://maven.apache.org/download.cgi)
+
+3. **Build** (from the directory that contains `pom.xml`):
+   ```bash
+   mvn clean package
+   ```
+   Produces **`target/benchmarks.jar`** (shaded; main class `org.openjdk.jmh.Main`).
+
+4. **Run all benchmarks**
+   ```bash
+   java -jar target/benchmarks.jar
+   ```
+
+5. **List benchmarks**
+   ```bash
+   java -jar target/benchmarks.jar -l
+   ```
+
+6. **Run one class** (examples)
+   ```bash
+   java -jar target/benchmarks.jar Step1NaiveBenchmark
+   java -jar target/benchmarks.jar Step5RingBufferBenchmark
+   ```
+
+7. **Standalone demo** (not JMH)
+   ```bash
+   mvn -q compile
+   java -cp target/classes com.latencydemo.Main
+   ```
+   Or run `com.latencydemo.Main` from your IDE.
+
+---
+
+## Example: GC profiler (Step1 vs Step2)
+
+Allocations dominate in the naive style; zero-allocation parsing should show ~no allocation per op.
+
+```bash
 java -jar target/benchmarks.jar Step1NaiveBenchmark -prof gc
+java -jar target/benchmarks.jar Step2ZeroAllocationBenchmark -prof gc
+```
 
-alloc.rate.norm is the byte allocated for every operation.
+`gc.alloc.rate.norm` is bytes allocated per operation. Example snapshot (your numbers will vary):
 
-so in each second, 2629 MB of trash is created.
-
+**Step1 (naive)** — heavy allocation:
 ```
 Benchmark                                            Mode  Cnt     Score    Error   Units
 Step1NaiveBenchmark.processTrade                     avgt    5   113.157 ±  1.635   ns/op
-Step1NaiveBenchmark.processTrade:gc.alloc.rate       avgt    5  2629.248 ± 37.781  MB/sec
+Step1NaiveBenchmark.processTrade:gc.alloc.rate avgt    5  2629.248 ± 37.781  MB/sec
 Step1NaiveBenchmark.processTrade:gc.alloc.rate.norm  avgt    5   312.001 ±  0.001    B/op
-Step1NaiveBenchmark.processTrade:gc.count            avgt    5    88.000           counts
-Step1NaiveBenchmark.processTrade:gc.time             avgt    5    21.000               ms
 ```
 
-java -jar target/benchmarks.jar Step2ZeroAllocationBenchmark -prof gc
-
-
-
+**Step2 (zero allocation)** — near-zero `B/op`:
 ```
 Benchmark                                                     Mode  Cnt   Score    Error   Units
 Step2ZeroAllocationBenchmark.processTrade                     avgt    5   5.658 ±  0.014   ns/op
 Step2ZeroAllocationBenchmark.processTrade:gc.alloc.rate       avgt    5   0.007 ±  0.001  MB/sec
-Step2ZeroAllocationBenchmark.processTrade:gc.alloc.rate.norm  avgt    5  ≈ 10⁻⁴             B/op
-Step2ZeroAllocationBenchmark.processTrade:gc.count            avgt    5     ≈ 0           counts
+Step2ZeroAllocationBenchmark.processTrade:gc.alloc.rate.norm  avgt    5   ~0 B/op
+Step2ZeroAllocationBenchmark.processTrade:gc.count            avgt    5 ~0 counts
+```
+
+---
+
+## Build and run (short reference)
+
+```bash
+mvn clean package
+java -jar target/benchmarks.jar
 ```
