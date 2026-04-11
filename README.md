@@ -4,6 +4,24 @@ A small Java 17 + Maven project that uses [JMH](https://openjdk.org/projects/cod
 
 ---
 
+## What you built
+
+You have successfully built and tested every layer of a High-Frequency Trading system in Java.
+
+- **JMH:** You learned how to measure code without falling for JVM warmup traps. **Example:** **`SanityCheckBenchmark`** (explicit `@Warmup` / `@Measurement` / `@Fork`), **`SampleBenchmark`** (minimal harness check); other steps use the same JMH pattern.
+- **Zero allocation:** You eliminated the Garbage Collector from your hot path. **Example:** **`Step2ZeroAllocationBenchmark`** (contrast **`Step1NaiveBenchmark`**); **`Main`** and **`Step6ByteRingBufferBenchmark`** apply the same idea in demos.
+- **Lock-Free CAS:** You learned how threads communicate without blocking. **Example:** **`Step3LockFreeBenchmark`** (`AtomicLong` vs `synchronized`).
+- **False sharing:** You protected CPU caches using memory padding. **Example:** **`Step4FalseSharingBenchmark`**.
+- **The ring buffer:** You implemented the core lock-free data structure. **Example:** **`Step5RingBufferBenchmark`**; **`Main`** runs producer/consumer over a `long[]` ring.
+- **The flyweight pattern:** You reused objects to eliminate memory allocations. **Example:** **`Step6ByteRingBufferBenchmark`** (pre-allocated `TradeEvent` slots).
+- **Direct `ByteBuffer`:** You bypassed the JVM heap to read straight from OS memory. **Example:** **`Step7OffHeapBenchmark`**, **`Step7NetworkIOBenchmark`**, **`Main`**.
+- **LMAX Disruptor:** You wired up production-grade architecture. **Example:** **`Step8DisruptorDemo`**.
+- **Epsilon GC:** You mathematically proved your code produces zero garbage. **Example:** **`Step9EpsilonGCDemo`** (see JVM flags in source comments).
+- **Thread affinity:** You locked your Java threads to physical hardware CPU cores. **Example:** **`Step10ThreadAffinityDemo`**.
+- **Binary protocols:** You stripped away string parsing for native hardware memory access. **Example:** **`Step11BinaryParsingBenchmark`**.
+
+---
+
 ## Programs overview
 
 | File | Role |
@@ -18,9 +36,13 @@ A small Java 17 + Maven project that uses [JMH](https://openjdk.org/projects/cod
 | **`Step6ByteRingBufferBenchmark`** | **Byte ring + flyweights:** pre-allocated `TradeEvent` slots with fixed `byte[]` payloads; copy message bytes with `System.arraycopy`; still lock-free cursors, no steady-state allocation. |
 | **`Step7OffHeapBenchmark`** | **Heap vs direct buffer:** same fixed-point parse from `byte[]` vs `ByteBuffer.allocateDirect` — illustrates off-heap parsing style and GC isolation (real NIC path still involves kernel buffers; see Step7 network). |
 | **`Step7NetworkIOBenchmark`** | **Simulated I/O path:** a direct buffer stands in for “kernel” data; **`socketReadAndParseHeap`** copies into a heap `byte[]` then parses vs **`socketReadAndParseOffHeap`** parsing from the direct buffer without that extra copy step in the benchmark. |
+| **`Step8DisruptorDemo`** | **LMAX Disruptor:** library ring buffer, wait strategy, pre-allocated events — compare with hand-rolled Steps 5–6. |
+| **`Step9EpsilonGCDemo`** | **Epsilon GC stress test:** no collector; 1B messages on a small heap if the path stays allocation-free (see source for JVM flags). |
+| **`Step10ThreadAffinityDemo`** | **CPU pinning:** OpenHFT `AffinityLock` for producer/consumer cores. |
+| **`Step11BinaryParsingBenchmark`** | **JMH:** ASCII vs binary fixed layout in direct buffers. |
 | **`Main`** | **Demo app (no JMH):** producer thread fills a `DirectByteBuffer`, zero-allocation parse, publishes parsed price to a lock-free `long[]` ring buffer; consumer spin-waits and aggregates. Prints throughput after 10M messages. |
 
-**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main`.
+**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main` → Step8 → Step9 → Step10 → Step11.
 
 ---
 
