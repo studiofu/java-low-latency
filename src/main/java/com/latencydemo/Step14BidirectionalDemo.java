@@ -33,6 +33,10 @@ public class Step14BidirectionalDemo {
     // ==========================================
     // 2. THE CONSUMER (Client-side logic)
     // ==========================================
+    // This is the actual logic processed on the client side. 
+    // It should NOT be placed directly in the socket channel loop,
+    // as running business logic there would slow down network processing.
+    
     public static class GatewayHandler implements EventHandler<RawNetworkEvent> {
         @Override
         public void onEvent(RawNetworkEvent event, long sequence, boolean endOfBatch) {
@@ -166,6 +170,8 @@ public class Step14BidirectionalDemo {
                                     
                                     receiveBuffer.limit(oldLimit);
                                 } finally {
+                                    // publish the event to the ring buffer
+                                    // so the reader thread will not be blocked
                                     ringBuffer.publish(sequence);
                                 }
                             } else {

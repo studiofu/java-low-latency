@@ -1,6 +1,6 @@
 # low-latency-demo
 
-A small Java 17 + Maven project that uses [JMH](https://openjdk.org/projects/code-tools/jmh/) to walk through common low-latency patterns: avoiding allocations, lock-free updates, cache-line effects, ring buffers, off-heap buffers, and simulated network I/O paths. A standalone `Main` ties the ideas together without JMH.
+A small Java 17 + Maven project that uses [JMH](https://openjdk.org/projects/code-tools/jmh/) to walk through common low-latency patterns: avoiding allocations, lock-free updates, cache-line effects, ring buffers, off-heap buffers, and simulated network I/O paths. A standalone `Main` ties the ideas together without JMH. **`Step14BidirectionalDemo`** adds a minimal real **`SocketChannel`** loop (framing, compaction) wired to the Disruptor; **`Step16NetworkBackpressureDemo`** adds **inbound** ring **`tryNext` / load shedding** and **outbound** **`OP_WRITE`** flush on the same patterns.
 
 ---
 
@@ -19,6 +19,9 @@ You have successfully built and tested every layer of a High-Frequency Trading s
 - **Epsilon GC:** You mathematically proved your code produces zero garbage. **Example:** **`Step9EpsilonGCDemo`** (see JVM flags in source comments).
 - **Thread affinity:** You locked your Java threads to physical hardware CPU cores. **Example:** **`Step10ThreadAffinityDemo`**.
 - **Binary protocols:** You stripped away string parsing for native hardware memory access. **Example:** **`Step11BinaryParsingBenchmark`** (JMH: ASCII vs fixed binary); **`Step12BinaryDecoderDemo`** (Disruptor + flyweight decoders + **template-id / polymorphic** binary messages, ITCH-style type dispatch).
+- **Real TCP + Disruptor:** You moved from mocked I/O buffers to a **`SocketChannel`** read loop with **length-prefixed** messages, **`ByteBuffer` compaction** for partial reads, and the Disruptor between the network reader and handlers — bidirectional traffic on one connection. **Example:** **`Step14BidirectionalDemo`**.
+- **Disruptor backpressure (in-process):** You used **`RingBuffer.tryNext()`** and **`InsufficientCapacityException`** so a fast producer does not block when the ring is full — **load shedding** instead of stalling the producer. **Example:** **`Step15BackpressureDemo`** (synthetic burst; no sockets).
+- **Network + backpressure:** You combined real TCP with a **small** Disruptor ring and a slow handler: the reader **sheds** frames when **`tryNext`** fails but still advances the parse buffer so the socket keeps draining; you **flush** non-blocking **`write`** with **`Selector`** / **`OP_WRITE`** when the kernel send buffer is full. **Example:** **`Step16NetworkBackpressureDemo`** (port **9002**).
 
 ---
 
@@ -41,9 +44,12 @@ You have successfully built and tested every layer of a High-Frequency Trading s
 | **`Step10ThreadAffinityDemo`** | **CPU pinning:** OpenHFT `AffinityLock` for producer/consumer cores. |
 | **`Step11BinaryParsingBenchmark`** | **JMH:** ASCII vs binary fixed layout in direct buffers. |
 | **`Step12BinaryDecoderDemo`** | **Polymorphic binary + Disruptor:** direct-buffer payloads, per-message-type flyweight decoders (template id → switch), zero-allocation decode path — pattern used by exchange-style feeds (see comments on ITCH / MDP3). |
+| **`Step14BidirectionalDemo`** | **Bidirectional TCP + Disruptor:** in-process exchange **server** and **client** on **`SocketChannel`** (localhost **9001**); non-blocking **`read`**, receive-buffer **`compact()`**, length-prefixed frames, server **push** (market data) and client **request/response** (orders) on the same socket; copies complete frames into pre-allocated **`RawNetworkEvent`** slots and **`publish`**es to the Disruptor — teaching bridge from **`Step7NetworkIOBenchmark`** to the “Real I/O” checklist (not production backpressure or tuning). |
+| **`Step15BackpressureDemo`** | **Disruptor load shedding (no network):** tiny ring + slow **`EventHandler`**; fast producer uses **`tryNext()`** / **`InsufficientCapacityException`** to **drop** when full — same idea as keeping an ingest thread from blocking on **`next()`** (wording in source: not a literal “TCP” thread). |
+| **`Step16NetworkBackpressureDemo`** | **TCP + Disruptor backpressure:** same framing as Step 14 on port **9002**; server **floods** market data while the client uses a **small** ring and **`tryNext`** to **shed** inbound frames when the handler lags; **`writeFully`** uses **`OP_WRITE`** so client/server **non-blocking writes** complete when send buffers fill; client still sends a burst of orders. |
 | **`Main`** | **Demo app (no JMH):** producer thread fills a `DirectByteBuffer`, zero-allocation parse, publishes parsed price to a lock-free `long[]` ring buffer; consumer spin-waits and aggregates. Prints throughput after 10M messages. |
 
-**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main` → Step8 → Step9 → Step10 → Step11 → Step12.
+**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main` → Step8 → Step9 → Step10 → Step11 → Step12 → Step14 → Step15 → Step16.
 
 ---
 
@@ -53,7 +59,7 @@ This repo is enough to **teach** common low-latency Java patterns. It is **not**
 
 ### Real I/O and the network stack
 
-- Replace mocked buffers with a real **`SocketChannel`** (or datagram) loop: non-blocking `read`, **`ByteBuffer` compaction** for partial messages, and backpressure when the app cannot keep up.
+- Replace mocked buffers with a real **`SocketChannel`** (or datagram) loop: non-blocking `read`, **`ByteBuffer` compaction** for partial messages, and backpressure when the app cannot keep up. **`Step14BidirectionalDemo`** shows the framing + compaction + Disruptor handoff pattern in the small; **`Step16NetworkBackpressureDemo`** adds a **minimal** version of **bounded-ring shedding** and **writable-socket** flushing — still not production session management or kernel tuning.
 - Study **zero-copy and fewer-copy paths** where the OS and JDK allow them (for example `FileChannel.transferTo` / `transferFrom` in some file/socket scenarios). A typical socket `read` into a heap array still implies a copy from kernel buffers.
 - Optional advanced paths: **kernel bypass** or specialized stacks (Aeron-style messaging, DPDK-style user-space I/O) — high complexity and operational cost.
 
@@ -61,7 +67,7 @@ This repo is enough to **teach** common low-latency Java patterns. It is **not**
 
 The repo stops at **fixed layouts + template dispatch** in process memory. Real venue feeds add more moving parts:
 
-- **Framing and session state:** message boundaries on the wire, heartbeats, session handshakes, and **sequence / gap handling** (detect missing packets, replay).
+- **Framing and session state:** message boundaries on the wire (length-prefix framing in **`Step14BidirectionalDemo`** and **`Step16NetworkBackpressureDemo`**), heartbeats, session handshakes, and **sequence / gap handling** (detect missing packets, replay).
 - **Time and ordering:** **exchange timestamps**, **corporate actions**, instrument lifecycle — your decoders must stay aligned with the spec revision you run against.
 - **Endianness, alignment, and padding:** wire formats may differ from your demo’s `ByteBuffer` defaults; watch for **unaligned reads** and **versioned** message layouts.
 - **Schema evolution:** production teams often use **code generators** (e.g. **SBE**, **Protocol Buffers**) or strict spec PDFs; **backward compatibility** is a first-class problem.
@@ -85,7 +91,7 @@ The repo stops at **fixed layouts + template dispatch** in process memory. Real 
 
 - Ring buffers here are **educational** (for example single-producer / single-consumer style). Production designs need explicit **happens-before** reasoning (`volatile`, `VarHandle`, or patterns from mature libraries).
 - Study **memory ordering**, **safe publication** of writes, **ABA** if reusing slots, and bounded-queue **full/empty** protocols under the **Java Memory Model**.
-- **LMAX Disruptor** (Steps 8 and 12): **`YieldingWaitStrategy`** here is a teaching default — under extreme latency goals you would compare **busy-spin**, **blocking**, and **lite** strategies, **`ProducerType.MULTI`**, **exception handlers**, and **dependency graphs** (multi-stage pipelines), not only a single producer and one handler.
+- **LMAX Disruptor** (Steps 8, 12, 14, 15, and 16): **`YieldingWaitStrategy`** here is a teaching default — under extreme latency goals you would compare **busy-spin**, **blocking**, and **lite** strategies, **`ProducerType.MULTI`**, **exception handlers**, and **dependency graphs** (multi-stage pipelines), not only a single producer and one handler.
 
 ### Profiling and proof
 
@@ -165,8 +171,10 @@ without a long `-cp` listing every dependency. The shade configuration sets **`M
    ```
    Or run `com.latencydemo.Main` from your IDE.
 
-8. **Disruptor demos** (`Step8DisruptorDemo`, **`Step12BinaryDecoderDemo`**, etc.) need **Disruptor** (and any other deps) on the classpath — use your IDE’s “run with Maven dependencies,” or build a classpath (e.g. `dependency:build-classpath`), or run with the Exec plugin, e.g.  
+8. **Disruptor demos** (`Step8DisruptorDemo`, **`Step12BinaryDecoderDemo`**, **`Step14BidirectionalDemo`**, **`Step15BackpressureDemo`**, **`Step16NetworkBackpressureDemo`**, etc.) need **Disruptor** (and any other deps) on the classpath — use your IDE’s “run with Maven dependencies,” or build a classpath (e.g. `dependency:build-classpath`), or run with the Exec plugin, e.g.  
    `mvn -q compile exec:java "-Dexec.mainClass=com.latencydemo.Step12BinaryDecoderDemo"`  
+   `mvn -q compile exec:java "-Dexec.mainClass=com.latencydemo.Step14BidirectionalDemo"`  
+   `mvn -q compile exec:java "-Dexec.mainClass=com.latencydemo.Step16NetworkBackpressureDemo"`  
    On **PowerShell**, quote the **entire** `-Dexec.mainClass=…` argument so Maven receives it as one token.
 
 ---
