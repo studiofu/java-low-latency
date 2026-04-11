@@ -18,7 +18,7 @@ You have successfully built and tested every layer of a High-Frequency Trading s
 - **LMAX Disruptor:** You wired up production-grade architecture. **Example:** **`Step8DisruptorDemo`**.
 - **Epsilon GC:** You mathematically proved your code produces zero garbage. **Example:** **`Step9EpsilonGCDemo`** (see JVM flags in source comments).
 - **Thread affinity:** You locked your Java threads to physical hardware CPU cores. **Example:** **`Step10ThreadAffinityDemo`**.
-- **Binary protocols:** You stripped away string parsing for native hardware memory access. **Example:** **`Step11BinaryParsingBenchmark`**.
+- **Binary protocols:** You stripped away string parsing for native hardware memory access. **Example:** **`Step11BinaryParsingBenchmark`** (JMH: ASCII vs fixed binary); **`Step12BinaryDecoderDemo`** (Disruptor + flyweight decoders + **template-id / polymorphic** binary messages, ITCH-style type dispatch).
 
 ---
 
@@ -40,9 +40,10 @@ You have successfully built and tested every layer of a High-Frequency Trading s
 | **`Step9EpsilonGCDemo`** | **Epsilon GC stress test:** no collector; 1B messages on a small heap if the path stays allocation-free (see source for JVM flags). |
 | **`Step10ThreadAffinityDemo`** | **CPU pinning:** OpenHFT `AffinityLock` for producer/consumer cores. |
 | **`Step11BinaryParsingBenchmark`** | **JMH:** ASCII vs binary fixed layout in direct buffers. |
+| **`Step12BinaryDecoderDemo`** | **Polymorphic binary + Disruptor:** direct-buffer payloads, per-message-type flyweight decoders (template id → switch), zero-allocation decode path — pattern used by exchange-style feeds (see comments on ITCH / MDP3). |
 | **`Main`** | **Demo app (no JMH):** producer thread fills a `DirectByteBuffer`, zero-allocation parse, publishes parsed price to a lock-free `long[]` ring buffer; consumer spin-waits and aggregates. Prints throughput after 10M messages. |
 
-**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main` → Step8 → Step9 → Step10 → Step11.
+**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main` → Step8 → Step9 → Step10 → Step11 → Step12.
 
 ---
 
@@ -56,16 +57,27 @@ This repo is enough to **teach** common low-latency Java patterns. It is **not**
 - Study **zero-copy and fewer-copy paths** where the OS and JDK allow them (for example `FileChannel.transferTo` / `transferFrom` in some file/socket scenarios). A typical socket `read` into a heap array still implies a copy from kernel buffers.
 - Optional advanced paths: **kernel bypass** or specialized stacks (Aeron-style messaging, DPDK-style user-space I/O) — high complexity and operational cost.
 
+### Binary protocols and market-data shape (Steps 11–12)
+
+The repo stops at **fixed layouts + template dispatch** in process memory. Real venue feeds add more moving parts:
+
+- **Framing and session state:** message boundaries on the wire, heartbeats, session handshakes, and **sequence / gap handling** (detect missing packets, replay).
+- **Time and ordering:** **exchange timestamps**, **corporate actions**, instrument lifecycle — your decoders must stay aligned with the spec revision you run against.
+- **Endianness, alignment, and padding:** wire formats may differ from your demo’s `ByteBuffer` defaults; watch for **unaligned reads** and **versioned** message layouts.
+- **Schema evolution:** production teams often use **code generators** (e.g. **SBE**, **Protocol Buffers**) or strict spec PDFs; **backward compatibility** is a first-class problem.
+- **ITCH / MDP3-style feeds** (mentioned in **`Step12BinaryDecoderDemo`** comments) are useful mental models; integrating them means **licensing**, **physical connectivity**, and **operational monitoring**, not just parsing.
+
 ### JVM and runtime
 
 - **GC choice and tuning:** compare G1 with low-pause collectors (ZGC, Shenandoah) for your allocation profile; size the heap and tune pause goals explicitly.
+- **Epsilon GC (`-XX:+UseEpsilonGC`):** **`Step9EpsilonGCDemo`** shows how to **prove** a path is allocation-free in a test harness; it is **not** a production collector for long-lived heaps (no reclamation — heap fills until `OutOfMemoryError`).
 - **Heap and startup:** `-Xms` / `-Xmx`, `-XX:MaxDirectMemorySize`, **`AlwaysPreTouch`** if you care about first-touch latency.
 - **JIT and deoptimization:** JMH warms up code; in real services, watch for **tiered compilation**, uncommon branches, and **class loading** on warm paths.
 - **Safepoints:** some JVM operations and tooling add jitter; profile in configurations close to production.
 
 ### OS and hardware
 
-- **CPU isolation and pinning:** dedicate cores to hot threads; avoid sharing with noisy neighbors.
+- **CPU isolation and pinning:** dedicate cores to hot threads; avoid sharing with noisy neighbors. **`Step10ThreadAffinityDemo`** uses **OpenHFT Affinity** — in production, combine with **OS-level** isolation (`isolcpus`, cgroups, power management) and validate on **your** OS (behavior and privileges differ from Linux to Windows).
 - **NUMA:** on multi-socket hosts, memory and thread placement affect latency.
 - **Huge pages** (where applicable), **interrupt moderation**, NIC queues (**RSS**, multiqueue), and OS/network tuning for your workload.
 
@@ -73,6 +85,7 @@ This repo is enough to **teach** common low-latency Java patterns. It is **not**
 
 - Ring buffers here are **educational** (for example single-producer / single-consumer style). Production designs need explicit **happens-before** reasoning (`volatile`, `VarHandle`, or patterns from mature libraries).
 - Study **memory ordering**, **safe publication** of writes, **ABA** if reusing slots, and bounded-queue **full/empty** protocols under the **Java Memory Model**.
+- **LMAX Disruptor** (Steps 8 and 12): **`YieldingWaitStrategy`** here is a teaching default — under extreme latency goals you would compare **busy-spin**, **blocking**, and **lite** strategies, **`ProducerType.MULTI`**, **exception handlers**, and **dependency graphs** (multi-stage pipelines), not only a single producer and one handler.
 
 ### Profiling and proof
 
@@ -151,6 +164,10 @@ without a long `-cp` listing every dependency. The shade configuration sets **`M
    java -cp target/classes com.latencydemo.Main
    ```
    Or run `com.latencydemo.Main` from your IDE.
+
+8. **Disruptor demos** (`Step8DisruptorDemo`, **`Step12BinaryDecoderDemo`**, etc.) need **Disruptor** (and any other deps) on the classpath — use your IDE’s “run with Maven dependencies,” or build a classpath (e.g. `dependency:build-classpath`), or run with the Exec plugin, e.g.  
+   `mvn -q compile exec:java "-Dexec.mainClass=com.latencydemo.Step12BinaryDecoderDemo"`  
+   On **PowerShell**, quote the **entire** `-Dexec.mainClass=…` argument so Maven receives it as one token.
 
 ---
 
