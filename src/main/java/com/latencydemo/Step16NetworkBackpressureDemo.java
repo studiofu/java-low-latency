@@ -130,21 +130,28 @@ public class Step16NetworkBackpressureDemo {
                 floodThread.setDaemon(true);
                 floodThread.start();
 
+                // open a selector to listen for read events
                 try (Selector writeSel = Selector.open()) {
+
                     ByteBuffer receiveBuffer = ByteBuffer.allocateDirect(8192);
                     ByteBuffer ackMsg = ByteBuffer.allocateDirect(16);
                     long nextOrderId = 1000L;
 
                     while (!Thread.currentThread().isInterrupted()) {
+                        // read the data from the channel
                         int bytesRead = clientChannel.read(receiveBuffer);
                         if (bytesRead == -1) {
                             break;
                         }
                         if (bytesRead > 0) {
+                            // flip the buffer to make it ready for reading
                             receiveBuffer.flip();
                             while (receiveBuffer.remaining() >= 2) {
+                                // mark the current position in the buffer
                                 receiveBuffer.mark();
+                                // get the length of the message
                                 short msgLength = receiveBuffer.getShort();
+
                                 if (receiveBuffer.remaining() < msgLength - 2) {
                                     receiveBuffer.reset();
                                     break;
@@ -162,6 +169,9 @@ public class Step16NetworkBackpressureDemo {
                                     ackMsg.flip();
                                     writeFully(clientChannel, writeSel, ackMsg);
                                 } else {
+                                    // advance the position in the buffer
+                                    // so the next message can be read
+                                    // -4 is because the message length is 2 bytes and the template id is 2 bytes
                                     receiveBuffer.position(receiveBuffer.position() + msgLength - 4);
                                 }
                             }
