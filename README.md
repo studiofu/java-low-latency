@@ -1,6 +1,6 @@
 # low-latency-demo
 
-A small Java 17 + Maven project that uses [JMH](https://openjdk.org/projects/code-tools/jmh/) to walk through common low-latency patterns: avoiding allocations, lock-free updates, cache-line effects, ring buffers, off-heap buffers, and simulated network I/O paths. A standalone `Main` ties the ideas together without JMH. **`Step14BidirectionalDemo`** adds a minimal real **`SocketChannel`** loop (framing, compaction) wired to the Disruptor; **`Step16NetworkBackpressureDemo`** adds **inbound** ring **`tryNext` / load shedding** and **outbound** **`OP_WRITE`** flush on the same patterns.
+A small Java 17 + Maven project that uses [JMH](https://openjdk.org/projects/code-tools/jmh/) to walk through common low-latency patterns: avoiding allocations, lock-free updates, cache-line effects, ring buffers, off-heap buffers, and simulated network I/O paths. A standalone `Main` ties the ideas together without JMH. **`Step14BidirectionalDemo`** adds a minimal real **`SocketChannel`** loop (framing, compaction) wired to the Disruptor; **`Step16NetworkBackpressureDemo`** adds **inbound** ring **`tryNext` / load shedding** and **outbound** **`OP_WRITE`** flush on the same patterns; **`Step17ReactorDemo`** shows **NIO `Selector`** multiplexing many clients on one event-loop thread (reactor pattern).
 
 ---
 
@@ -22,6 +22,22 @@ You have successfully built and tested every layer of a High-Frequency Trading s
 - **Real TCP + Disruptor:** You moved from mocked I/O buffers to a **`SocketChannel`** read loop with **length-prefixed** messages, **`ByteBuffer` compaction** for partial reads, and the Disruptor between the network reader and handlers — bidirectional traffic on one connection. **Example:** **`Step14BidirectionalDemo`**.
 - **Disruptor backpressure (in-process):** You used **`RingBuffer.tryNext()`** and **`InsufficientCapacityException`** so a fast producer does not block when the ring is full — **load shedding** instead of stalling the producer. **Example:** **`Step15BackpressureDemo`** (synthetic burst; no sockets).
 - **Network + backpressure:** You combined real TCP with a **small** Disruptor ring and a slow handler: the reader **sheds** frames when **`tryNext`** fails but still advances the parse buffer so the socket keeps draining; you **flush** non-blocking **`write`** with **`Selector`** / **`OP_WRITE`** when the kernel send buffer is full. **Example:** **`Step16NetworkBackpressureDemo`** (port **9002**).
+
+---
+
+## Low-latency Java: mindset and four pillars
+
+**Mindset.** Treat Java as *C++ with a safety net*, not as a VM that should hide hardware. Mainstream Java leans on the heap, GC, and convenient APIs; low-latency work deliberately opts out where it matters and aims for **mechanical sympathy**—code shaped to how CPUs, caches, and I/O actually behave.
+
+**1. Zero allocation (starve the GC).** GC pauses are unpredictable and can cost milliseconds—fatal for time-sensitive I/O. On the hot path, avoid steady-state **`new`**; pre-allocate and reuse (flyweights, pools, fixed slots). In this repo: **`Step2ZeroAllocationBenchmark`**, **`Step6ByteRingBufferBenchmark`**, **`Step9EpsilonGCDemo`**.
+
+**2. Lock-free concurrency (do not block the hot path).** OS scheduling and **`synchronized`** contended locks add latency and jitter. Prefer atomics (CAS), single-writer ring buffers, and libraries like the **Disruptor** so threads coordinate with **volatile** visibility and bounded structures instead of blocking. In this repo: **`Step3LockFreeBenchmark`**, **`Step5RingBufferBenchmark`**, **`Step8DisruptorDemo`**, **`Step15BackpressureDemo`**.
+
+**3. Mechanical sympathy (own the hardware).** Memory is not a flat abstraction: cache lines, NUMA, and false sharing matter. Pin critical threads to cores where it helps, pad or isolate hot counters to avoid **false sharing**, and keep working sets cache-friendly. In this repo: **`Step4FalseSharingBenchmark`**, **`Step10ThreadAffinityDemo`**.
+
+**4. Native I/O and binary data (fewer copies, less parsing).** Text protocols (JSON/XML) and heavy boxing burn CPU; blocking one-thread-per-socket models do not scale. Use **NIO** (`Selector`, **`SocketChannel`**, non-blocking I/O), **direct `ByteBuffer`** for data that should stay off the hot heap path, and **fixed binary layouts** (and tools like **SBE** in production) so reads map to a few memory accesses. In this repo: **`Step7OffHeapBenchmark`**, **`Step7NetworkIOBenchmark`**, **`Step11BinaryParsingBenchmark`**, **`Step12BinaryDecoderDemo`**, **`Step14BidirectionalDemo`**, **`Step16NetworkBackpressureDemo`**, **`Step17ReactorDemo`**.
+
+**Throughput vs predictability.** *Throughput-oriented* Java optimizes total work per minute (virtual threads, JSON, normal GC tuning, many users). *Low-latency* Java optimizes **bounded time** for a single message path—pinned threads, binary memory, zero steady-state allocation, and ring-style handoffs—so one feed or order path can stay in the microsecond range, at the cost of stricter design constraints.
 
 ---
 
@@ -47,9 +63,10 @@ You have successfully built and tested every layer of a High-Frequency Trading s
 | **`Step14BidirectionalDemo`** | **Bidirectional TCP + Disruptor:** in-process exchange **server** and **client** on **`SocketChannel`** (localhost **9001**); non-blocking **`read`**, receive-buffer **`compact()`**, length-prefixed frames, server **push** (market data) and client **request/response** (orders) on the same socket; copies complete frames into pre-allocated **`RawNetworkEvent`** slots and **`publish`**es to the Disruptor — teaching bridge from **`Step7NetworkIOBenchmark`** to the “Real I/O” checklist (not production backpressure or tuning). |
 | **`Step15BackpressureDemo`** | **Disruptor load shedding (no network):** tiny ring + slow **`EventHandler`**; fast producer uses **`tryNext()`** / **`InsufficientCapacityException`** to **drop** when full — same idea as keeping an ingest thread from blocking on **`next()`** (wording in source: not a literal “TCP” thread). |
 | **`Step16NetworkBackpressureDemo`** | **TCP + Disruptor backpressure:** same framing as Step 14 on port **9002**; server **floods** market data while the client uses a **small** ring and **`tryNext`** to **shed** inbound frames when the handler lags; **`writeFully`** uses **`OP_WRITE`** so client/server **non-blocking writes** complete when send buffers fill; client still sends a burst of orders. |
+| **`Step17ReactorDemo`** | **NIO reactor (multiplexing):** one **`Selector`** event loop accepts and reads many **`SocketChannel`** clients on localhost **9003**; separate broadcaster thread fans out market data; client fleet uses the same pattern — illustrates **one thread waiting on many sockets** vs thread-per-connection. |
 | **`Main`** | **Demo app (no JMH):** producer thread fills a `DirectByteBuffer`, zero-allocation parse, publishes parsed price to a lock-free `long[]` ring buffer; consumer spin-waits and aggregates. Prints throughput after 10M messages. |
 
-**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main` → Step8 → Step9 → Step10 → Step11 → Step12 → Step14 → Step15 → Step16.
+**Suggested learning order:** Sample → SanityCheck → Step1 → Step2 → Step3 → Step4 → Step5 → Step6 → Step7 (OffHeap + NetworkIO) → `Main` → Step8 → Step9 → Step10 → Step11 → Step12 → Step14 → Step15 → Step16 → Step17.
 
 ---
 
