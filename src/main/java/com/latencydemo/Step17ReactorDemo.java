@@ -35,6 +35,7 @@ public class Step17ReactorDemo {
                 serverSocket.configureBlocking(false);
                 
                 // Register the server socket to listen for NEW connections (OP_ACCEPT)
+                //You are handing a "call button" to the client. You are telling the OS, "Let me know when this specific socket actually has bytes sitting in the receive buffer."
                 serverSocket.register(selector, SelectionKey.OP_ACCEPT);
                 System.out.println("Server: Event Loop started. Listening on port " + PORT);
 
@@ -43,6 +44,7 @@ public class Step17ReactorDemo {
 
                 while (!Thread.currentThread().isInterrupted()) {
                     // This blocks until AT LEAST ONE socket (out of 100+) has activity
+                    // Your thread goes to sleep. It uses zero CPU. It tells the Operating System, "Wake me up the exact nanosecond any of my 100 registered clients presses their button."
                     selector.select(); 
 
                     Iterator<SelectionKey> keys = selector.selectedKeys().iterator();
