@@ -12,6 +12,12 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
+/*
+// mvn clean compile
+// mvn exec:java "-Dexec.mainClass=com.latencydemo.Step17ReactorDemo"
+ */
+
+
 public class Step17ReactorDemo {
 
     public static final short MSG_MARKET_DATA = 101;
